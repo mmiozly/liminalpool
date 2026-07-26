@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>Liminal Perspective & Flowing Pool</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pixi.js/5.3.11/pixi.min.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; overflow: hidden; }
+    body, html { width: 100%; height: 100%; background-color: #000; }
+    canvas { display: block; width: 100vw !important; height: 100vh !important; }
+    
+    #overlay {
+      position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+      display: flex; justify-content: center; align-items: center;
+      background: rgba(0, 0, 0, 0.4); color: rgba(255, 255, 255, 0.9);
+      font-family: sans-serif; font-size: 1.1rem; letter-spacing: 4px;
+      cursor: pointer; transition: opacity 1s ease; z-index: 10;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="overlay">화면을 클릭하여 물속으로 들어가기</div>
+
+  <script>
+    var app, baseContainer, waterContainer;
+    
+    // 1) 기본 물 흐름 필터용
+    var flowSprite, flowFilter;
+
+    // 2) 클릭 원근 파동 필터용
+    var rippleCanvas = document.createElement('canvas');
+    var rippleCtx = rippleCanvas.getContext('2d');
+    var rippleTexture, rippleSprite, rippleFilter;
+    
+    var ripples = [];
+
+    // --- 🔊 사운드 파일 세팅 ---
+    var sndWaterBg = new Audio('sound_water_bg.mp3');
+    var sndLightHum = new Audio('sound_light_hum.mp3');
+    var sndWaterDrop = new Audio('sound_water_drop.mp3');
+
+    sndWaterBg.loop = true;
+    sndLightHum.loop = true;
+
+    sndWaterBg.volume = 0.3;
+    sndLightHum.volume = 0.05;
+    sndWaterDrop.volume = 0.6;
+
+    // 🌟 끊김 없는 Web Audio API용 수영장 앰비언스 (WAV 지원)
+    var audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    var poolAmbBuffer = null;
+
+    // sound_pool_ambience.wav 로드!
+    fetch('sound_pool_ambience.wav')
+      .then(response => response.arrayBuffer())
+      .then(data => audioCtx.decodeAudioData(data))
+      .then(buffer => { poolAmbBuffer = buffer; })
+      .catch(err => console.log("WAV 앰비언스 오디오 로드 중 오류:", err));
+
+    function playPoolAmbience() {
+      if (!poolAmbBuffer) return;
+      if (audioCtx.state === 'suspended') { audioCtx.resume(); }
+
+      var source = audioCtx.createBufferSource();
+      source.buffer = poolAmbBuffer;
+      source.loop = true; // WAV 포맷은 이 무한 루프가 완벽하게 무음 없이 이어집니다!
+
+      var gainNode = audioCtx.createGain();
+      gainNode.gain.value = 0.7; // 앰비언스 볼륨
+
+      source.connect(gainNode);
+      gainNode.connect(audioCtx.destination);
+      source.start(0);
+    }
+
+    function initPixi() {
+      app = new PIXI.Application({
+        width: window.innerWidth,
+        height: window.innerHeight,
+        resizeTo: window,
+        backgroundColor: 0x000000
+      });
+      document.body.appendChild(app.view);
+
+      rippleCanvas.width = window.innerWidth;
+      rippleCanvas.height = window.innerHeight;
+
+      baseContainer = new PIXI.Container();
+      app.stage.addChild(baseContainer);
+
+      waterContainer = new PIXI.Container();
+      app.stage.addChild(waterContainer);
+
+      const BG_IMAGE_URL = "background.png";
+
+      var baseImage = PIXI.Sprite.from(BG_IMAGE_URL);
+      baseImage.width = window.innerWidth;
+      baseImage.height = window.innerHeight;
+      baseContainer.addChild(baseImage);
+
+      var waterImage = PIXI.Sprite.from(BG_IMAGE_URL);
+      waterImage.width = window.innerWidth;
+      waterImage.height = window.innerHeight;
+      waterContainer.addChild(waterImage);
+
+      var waterMask = PIXI.Sprite.from("water_mask.png");
+      waterMask.width = window.innerWidth;
+      waterMask.height = window.innerHeight;
+      app.stage.addChild(waterMask);
+      waterContainer.mask = waterMask;
+
+      // --- [필터 1] 가만히 있어도 지속되는 수면 흐름 ---
+      flowSprite = PIXI.Sprite.from("https://pixijs.com/assets/tutorials/fish-pond/displacement_map.png");
+      flowSprite.texture.baseTexture.wrapMode = PIXI.WRAP_MODES.REPEAT;
+      flowSprite.scale.set(0.5);
+
+      flowFilter = new PIXI.filters.DisplacementFilter(flowSprite);
+      flowFilter.scale.set(12);
+
+      // --- [필터 2] 클릭 시 원근 파동 ---
+      rippleTexture = PIXI.Texture.from(rippleCanvas);
+      rippleSprite = new PIXI.Sprite(rippleTexture);
+      
+      rippleFilter = new PIXI.filters.DisplacementFilter(rippleSprite);
+      rippleFilter.scale.set(28);
+
+      waterContainer.addChild(flowSprite);
+      waterContainer.addChild(rippleSprite);
+      waterContainer.filters = [flowFilter, rippleFilter];
+
+      // 클릭 이벤트 (원근 파동 + 물방울 소리)
+      window.addEventListener('pointerdown', function(e) {
+        sndWaterDrop.currentTime = 0;
+        sndWaterDrop.play();
+
+        ripples.push({
+          x: e.clientX,
+          y: e.clientY,
+          rx: 5,
+          maxRx: 180,
+          speed: 2.0
+        });
+      });
+
+      // 멈추지 않는 애니메이션 루프
+      app.ticker.add(function() {
+        flowSprite.x += 0.8;
+        flowSprite.y += 0.5;
+
+        drawRipples();
+      });
+    }
+
+    function drawRipples() {
+      rippleCtx.fillStyle = 'rgb(128, 128, 128)';
+      rippleCtx.fillRect(0, 0, rippleCanvas.width, rippleCanvas.height);
+
+      for (var i = 0; i < ripples.length; i++) {
+        var r = ripples[i];
+
+        var progress = r.rx / r.maxRx;
+        var currentAlpha = Math.max(0, 1 - progress); 
+
+        rippleCtx.save();
+        rippleCtx.translate(r.x, r.y);
+        
+        rippleCtx.scale(1.0, 0.35); 
+
+        var gradient = rippleCtx.createRadialGradient(0, 0, Math.max(0, r.rx - 20), 0, 0, r.rx);
+        gradient.addColorStop(0, 'rgb(128,128,128)');
+        gradient.addColorStop(0.5, `rgba(255,255,255,${currentAlpha})`);
+        gradient.addColorStop(1, 'rgb(128,128,128)');
+
+        rippleCtx.beginPath();
+        rippleCtx.arc(0, 0, r.rx, 0, Math.PI * 2);
+        rippleCtx.fillStyle = gradient;
+        rippleCtx.fill();
+
+        rippleCtx.restore();
+
+        r.rx += r.speed;
+
+        if (r.rx >= r.maxRx) {
+          ripples.splice(i, 1);
+          i--;
+        }
+      }
+
+      rippleTexture.update();
+    }
+
+    document.getElementById('overlay').addEventListener('click', function() {
+      this.style.opacity = '0';
+
+      sndWaterBg.play();
+      sndLightHum.play();
+      playPoolAmbience(); // WAV 오디오 완벽 재생
+
+      setTimeout(() => {
+        this.style.display = 'none';
+        initPixi();
+      }, 1000);
+    });
+  </script>
+</body>
+</html>
